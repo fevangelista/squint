@@ -5,6 +5,7 @@ Squint helps artists see where a drawing or painting departs from its reference 
 Load a photo and a picture of your artwork. Squint corrects the camera angle, lines the two up using landmarks you choose, and shows you the differences:
 
 - **Values:** simplify either picture into 2–9 value steps, blur it as if squinting, and read the value at any spot.
+- **Color:** pull out the main colors, or pick any spot, and get a paint mix for each from a ten-tube palette plus white.
 - **Compare:** view the two side by side, with a slider, as an overlay, or as outlines.
 - **Deviations:** heatmaps show where you're too light, too dark or off in color, and arrows show which landmarks drifted and by how much.
 
@@ -18,7 +19,7 @@ Open the hosted app in Safari on an iPhone, then tap Share > Add to Home Screen.
 
 There is no build step and there are no dependencies.
 
-- `index.html` page and styles, `app.js` interface, `core.js` image maths, `sample.js` the opening still life, `sw.js` offline support
-- Test: `node --test test/core.test.js`
+- `index.html` page and styles, `app.js` interface, `core.js` image maths, `mix.js` paint mixing, `sample.js` the opening still life, `sw.js` offline support
+- Test: `node --test test/*.test.js`
 - Run: `python3 -m http.server`, then open http://localhost:8000
 - After changing a file, raise the version in `sw.js` so installed copies update

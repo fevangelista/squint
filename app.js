@@ -2,8 +2,8 @@
 const $ = id => document.getElementById(id), cv = $('cv'), g = cv.getContext('2d');
 const MAX = 2400, WORK = 800, FINE = 2000, ZMAX = 12, HI = '#e2551a', LO = '#1f6fd6';
 const esc = s => String(s).replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
-const S = { ref: null, art: null, sample: false, corners: null, pts: [], sel: -1,
-  ui: { tab: 'values', src: 'ref', look: 'steps', n: 5, squint: 1, al: 'marks', paper: 'auto', cmp: 'slider', split: .5, knob: .85, mix: .5, dev: 'values', bal: false, tol: .5, soft: 6 } };
+const S = { ref: null, art: null, names: {}, sample: false, corners: null, pts: [], sel: -1,
+  ui: { tab: 'values', src: 'ref', look: 'steps', n: 5, squint: 1, al: 'marks', paper: 'auto', cmp: 'slider', split: .5, knob: .85, mix: .5, dev: 'values', bal: false, tol: .5, soft: 6, cols: 6, white: true, more: false } };
 let probe = null, undo = [], drag = null, panes = [], cache = {};
 
 // ---------- images ----------
@@ -114,6 +114,11 @@ function drift() {
   return S.pts.map((p, i) => { if (!p.ok) return null; const q = Core.applySim(s, a2f(p.a)), r = r2w(p.r); return { i, name: p.n, q, r, x: (q[0] - r[0]) / H * 100, y: (q[1] - r[1]) / H * 100 }; }).filter(Boolean);
 }
 
+// ---------- paint mixes ----------
+const colorLab = () => S.ui.src === 'ref' ? labRef() : labFlat(), colorKey = () => S.ui.src === 'ref' ? 'r' + refId : geoKey();
+const mains = () => memo('mains', [colorKey(), S.ui.cols].join('|'), () => Mix.mainColors(colorLab(), S.ui.cols));
+const mixes = () => memo('mixes', [colorKey(), S.ui.cols, S.ui.white].join('|'), () => mains().map(c => ({ ...c, mix: Mix.recipe(c.lab, S.ui.white) })));
+
 // ---------- drawing the stage ----------
 let W = 0, H = 0;
 // Each pane shows its picture through a cell of the stage. Views hold zoom z and the picture point (0–1) at the cell's centre.
@@ -173,10 +178,13 @@ function draw() {
   if (W < 2 || H < 2) return;
   if (cv.width !== Math.round(W * dpr) || cv.height !== Math.round(H * dpr)) { cv.width = Math.round(W * dpr); cv.height = Math.round(H * dpr); }
   g.setTransform(dpr, 0, 0, dpr, 0, 0); g.clearRect(0, 0, W, H); g.imageSmoothingQuality = 'high';
-  const u = S.ui;
+  const u = S.ui; $('view').style.visibility = drag && drag.kind === 'probe' ? 'hidden' : '';
   if (u.tab === 'values') {
     const v = valueView(); panes = place([{ img: v.img, id: u.src, v: u.src === 'ref' ? 'main' : 'flat', fine: u.look === 'photo' ? (u.src === 'ref' ? () => S.ref : flatFine) : null }]); put(panes[0]);
     if (probe) { const q = at(panes[0], [probe[0] * v.L.w, probe[1] * v.L.h]); ring(q); }
+  } else if (u.tab === 'color') {
+    const isRef = u.src === 'ref'; panes = place([{ img: isRef ? refW() : flat(), id: u.src, v: isRef ? 'main' : 'flat', fine: isRef ? () => S.ref : flatFine }]); const p = panes[0]; put(p);
+    if (probe) { const q = [probe[0] * p.img.width, probe[1] * p.img.height]; ring(at(p, q)); if (drag && drag.kind === 'probe') loupe(p, q, '#fff'); }
   } else if (u.tab === 'align' && u.al === 'corners') {
     panes = place([{ img: S.art, id: 'raw', v: 'raw' }], 24); const p = panes[0], q = artPx().map(c => at(p, c)); put(p);
     g.fillStyle = '#0007'; g.beginPath(); g.rect(p.x, p.y, p.w, p.h); q.forEach((c, i) => i ? g.lineTo(...c) : g.moveTo(...c)); g.closePath(); g.fill('evenodd');
@@ -222,13 +230,27 @@ function valueNote() {
   const bars = v.share.map((s, k) => { const L = Core.stepL(k, n), c = Math.round(Core.gray(L)); return `<div style="background:rgb(${c},${c},${c});color:${L > 52 ? '#000' : '#fff'}"><b>${k + 1}</b>${Math.round(s * 100)}%</div>`; }).join('');
   return `<div id="steps" aria-label="Share of the picture in each value step, dark to light">${bars}</div><p>${t}</p>`;
 }
+const css = lab => `rgb(${Core.rgb(lab)})`;
+function recipeRow(lab, mix, share) {
+  const all = mix.items.reduce((s, p) => s + p.parts, 0), one = mix.items.length === 1;
+  const few = p => p.parts / all < .04, tint = !one && mix.items.slice(1).every(few), [, x, y] = mix.items;
+  const text = tint ? `White with a touch of ${x.short}${y ? y.parts < x.parts ? ` and less ${y.short}` : ` and ${y.short}` : ''}` : one ? `${mix.items[0].name}, unmixed` : mix.items.map(p => few(p) ? `a touch of ${p.short}` : `${p.parts} ${p.short}`).join(' + ');
+  const miss = () => { const t = Math.hypot(lab[1], lab[2]) - Math.hypot(mix.lab[1], mix.lab[2]), l = lab[0] - mix.lab[0]; return Math.abs(l) > Math.abs(t) / 2 ? (l > 0 ? 'lighter' : 'darker') : t > 0 ? 'more vivid' : 'duller'; };
+  return `<div class="mix${share ? ' rest' : ''}"><span class="pair" aria-hidden="true"><i style="background:${css(lab)}"></i><i style="background:${css(mix.lab)}"></i></span><div><b>${text}</b>${mix.off > 6 ? `<span>Nearest mix; the picture is ${miss()}</span>` : ''}</div>${share ? `<em>${share}</em>` : ''}</div>`;
+}
+function colorNote() {
+  let head = 'Selected spot', spot = '<p>Drag on the picture to get a mix.</p>';
+  if (probe) { const L = colorLab(), c = Mix.average(L, Math.min(L.w - 1, probe[0] * L.w | 0), Math.min(L.h - 1, probe[1] * L.h | 0), 3);
+    spot = c ? recipeRow(c, Mix.recipe(c, S.ui.white)) : '<p>That spot is outside the picture.</p>'; if (c) head += `, value ${(c[0] / 10).toFixed(1)}`; }
+  return `<div class="card"><p>${head}</p>${spot}</div><h2>Main colors</h2>${mixes().map(c => recipeRow(c.lab, c.mix, `${Math.max(1, Math.round(c.share * 100))}%`)).join('')}`;
+}
 const colourWords = q => { const w = []; if (Math.abs(q.c) > 4) w.push(q.c < 0 ? 'duller' : 'more saturated'); if (Math.abs(q.a) > 4) w.push(q.a > 0 ? 'redder' : 'greener'); if (Math.abs(q.b) > 4) w.push(q.b > 0 ? 'yellower' : 'bluer'); return w.join(', ') || 'close'; };
 function devNote() {
   const u = S.ui;
   if (u.dev === 'shape') {
     if (good().length < 3) return '<p>Proportions need at least three matched landmarks. Add them under Align.</p>';
     const D = drift().sort((a, b) => Math.hypot(b.x, b.y) - Math.hypot(a.x, a.y));
-    return `<p>Arrows point to where each landmark should be. Sizes are a share of the photo's height.</p><ul>${D.map(d => { const w = []; if (Math.abs(d.y) > u.tol) w.push(`${num(d.y)}% too ${d.y > 0 ? 'low' : 'high'}`); if (Math.abs(d.x) > u.tol) w.push(`${num(d.x)}% too far ${d.x > 0 ? 'right' : 'left'}`); if (!w.length && Math.hypot(d.x, d.y) > u.tol) w.push(`${num(Math.hypot(d.x, d.y))}% off`); return `<li><b>${d.i + 1}. ${esc(d.name)}</b><span>${w.join(', ') || 'on target'}</span></li>`; }).join('')}</ul>`;
+    return `<ul>${D.map(d => { const w = []; if (Math.abs(d.y) > u.tol) w.push(`${num(d.y)}% too ${d.y > 0 ? 'low' : 'high'}`); if (Math.abs(d.x) > u.tol) w.push(`${num(d.x)}% too far ${d.x > 0 ? 'right' : 'left'}`); if (!w.length && Math.hypot(d.x, d.y) > u.tol) w.push(`${num(Math.hypot(d.x, d.y))}% off`); return `<li><b>${d.i + 1}. ${esc(d.name)}</b><span>${w.join(', ') || 'on target'}</span></li>`; }).join('')}</ul>`;
   }
   const d = deviation(), colour = u.dev === 'colour'; if (!d.count) return '<p>The artwork and photo do not overlap. Check the landmarks under Align.</p>';
   let spot = '<p>Tap the picture to compare one spot.</p>';
@@ -240,26 +262,40 @@ function devNote() {
   return `${key}${spot}<p><b>${Math.round(d.ok * 100)}%</b> of the artwork is within your tolerance.${!colour && !u.bal && Math.abs(d.shift) > 5 ? ` Overall it reads ${num(d.shift / 10)} ${d.shift > 0 ? 'lighter' : 'darker'} than the photo.` : ''}${colour && d.mono ? ' The artwork looks nearly monochrome, so this mostly shows the photo’s own color.' : ''}</p>
   <ul>${d.areas.slice(0, 4).map(q => `<li><b>${q.name}</b><span>${colour ? colourWords(q) : Math.abs(q.d) < 3 ? (q.m < 6 ? 'close' : 'mixed, errors both ways') : `${num(q.d / 10)} too ${q.d > 0 ? 'light' : 'dark'} on average`}</span></li>`).join('')}</ul>`;
 }
+// Settings most people leave alone. Stays open or shut from tab to tab.
+const more = h => `<details${S.ui.more ? ' open' : ''}><summary>Options</summary><div>${h}</div></details>`;
+const HELP = {
+  values: () => 'See the picture in a few flat values, light to dark. Raise Squint to blur away detail. Drag on the picture to read the value at any spot.',
+  color: () => 'Drag on the picture to get a paint mix for any spot. In each pair of swatches, the left half is the picture and the right half is the mix. Numbers are parts by volume. Treat a mix as a starting point: paint strength varies by brand, and photos shift color.',
+  align: () => S.ui.al === 'corners' ? 'Drag the four handles onto the corners of your drawing or canvas. Pick the real sheet shape if you know it, because a wrong shape shows up as false proportion errors.' : 'Tap a feature in the photo, then find the same feature in your artwork. Four or more landmarks work best. Drag a marker to correct it.',
+  compare: () => 'Your artwork is straightened and scaled to match the photo. In Slider, drag to wipe between the two; the handle follows you up and down, so you can park it off the details.',
+  dev: () => S.ui.dev === 'shape' ? 'Arrows point to where each landmark should be. Sizes are a share of the photo’s height.' : 'Colored areas are where your artwork departs from the photo by more than the tolerance. Tap the picture to compare one spot. Evening out the lighting corrects for a dim or tinted photo of your artwork, but also hides a drawing that is too light or dark all over.',
+};
+function chrome() {
+  const u = S.ui, both = u.tab === 'values' || u.tab === 'color';
+  $('tabs').innerHTML = [['values', 'Values'], ['color', 'Color'], ['align', 'Align'], ['compare', 'Compare'], ['dev', 'Deviations']].map(([v, t]) => `<button data-k="tab" data-v="${v}" aria-pressed="${u.tab === v}">${t}</button>`).join('');
+  $('view').innerHTML = both ? seg('src', [['ref', 'Photo'], ['art', 'Artwork']]) : '';
+  $('help').innerHTML = `<p>${HELP[u.tab]()}</p><p class="touch">Pinch to zoom, and move with two fingers.</p><p class="mouse">Scroll to zoom. Right-drag, or hold Space and drag, to move.</p>`;
+  for (const [id, k] of [['nameRef', 'ref'], ['nameArt', 'art']]) $(id).textContent = S.sample ? 'Sample still life' : S.names[k] || 'Loaded';
+  $('pics').classList.toggle('new', S.sample); $('pics').lastElementChild.textContent = S.sample ? 'Add pictures' : 'Pictures'; $('pics').setAttribute('aria-label', $('pics').textContent);
+}
 function panel() {
-  const u = S.ui; let h = '';
-  $('tabs').innerHTML = [['values', 'Values'], ['align', 'Align'], ['compare', 'Compare'], ['dev', 'Deviations']].map(([v, t]) => `<button data-k="tab" data-v="${v}" aria-pressed="${u.tab === v}">${t}</button>`).join('');
-  if (u.tab === 'values') h = `<div id="note"></div><div class="row">${seg('src', [['ref', 'Photo'], ['art', 'Artwork']])}${seg('look', [['photo', 'Original'], ['gray', 'Gray'], ['steps', 'Steps']])}</div>${slide('n', 'Steps', 2, 9, 1)}${slide('squint', 'Squint', 0, 20, 1)}`;
+  const u = S.ui; let h = ''; chrome();
+  if (u.tab === 'values') h = `<div id="note"></div>${seg('look', [['photo', 'Original'], ['gray', 'Gray'], ['steps', 'Steps']])}${slide('n', 'Steps', 2, 9, 1)}${slide('squint', 'Squint', 0, 20, 1)}`;
+  if (u.tab === 'color') h = `<div id="note" class="mixes"></div>${more(`${slide('cols', 'Colors', 2, 12, 1)}<label class="c"><input type="checkbox" id="white"${u.white ? ' checked' : ''}>Mix with titanium white</label>`)}`;
   if (u.tab === 'align') {
     h = seg('al', [['corners', '1. Straighten'], ['marks', '2. Landmarks']]);
-    if (u.al === 'corners') h += `<p>Drag the four handles onto the corners of your drawing or canvas.</p><div class="row"><label for="paper">Sheet shape</label><select id="paper" style="flex:1">${[['auto', 'Estimate from photo'], ['ref', 'Same as reference photo'], ['1:1', 'Square'], ['4:5', '4:5 (8×10, 16×20)'], ['3:4', '3:4 (9×12, 18×24)'], ['11:14', '11×14'], ['2:3', '2:3'], ['A4', 'A sizes (A3, A4)']].map(([v, t]) => `<option value="${v}"${u.paper === v ? ' selected' : ''}>${t}</option>`).join('')}</select></div><div class="row"><button id="undo">Undo</button><button id="whole">Use whole photo</button></div><p>Pick the real shape if you know it. A wrong shape shows up as false proportion errors.</p>`;
+    if (u.al === 'corners') h += `<p>Drag the handles onto the corners of your artwork.</p><div class="row"><label for="paper">Sheet shape</label><select id="paper" style="flex:1">${[['auto', 'Estimate from photo'], ['ref', 'Same as reference photo'], ['1:1', 'Square'], ['4:5', '4:5 (8×10, 16×20)'], ['3:4', '3:4 (9×12, 18×24)'], ['11:14', '11×14'], ['2:3', '2:3'], ['A4', 'A sizes (A3, A4)']].map(([v, t]) => `<option value="${v}"${u.paper === v ? ' selected' : ''}>${t}</option>`).join('')}</select></div><div class="row"><button id="undo">Undo</button><button id="whole">Use whole photo</button></div>`;
     else { const p = S.pts[S.sel], left = S.pts.filter(q => !q.ok).length;
-      h += `<p id="hint">${left ? '<b>Now drag the “?” marker</b> to the same feature in your artwork, or tap where it belongs.' : `Tap a feature in the photo, then find it in your artwork. <b>${S.pts.length} matched</b>${S.pts.length < 4 ? '; four or more works best' : ''}.`}</p>
-      <div class="row">${p ? `<input type="text" id="name" maxlength="30" aria-label="Landmark name" value="${esc(p.n)}"><button id="del">Delete</button>` : ''}<button id="undo">Undo</button><button id="clear"${S.pts.length ? '' : ' disabled'}>Clear all</button></div>`; }
+      h += `<p id="hint">${left ? '<b>Now drag the “?” marker</b> to the same feature in your artwork, or tap where it belongs.' : `<b>${S.pts.length} matched.</b> Tap a feature in the photo to add ${S.pts.length ? 'another' : 'one'}${S.pts.length < 4 ? '; four or more works best' : ''}.`}</p>
+      ${p ? `<div class="row"><input type="text" id="name" maxlength="30" aria-label="Landmark name" value="${esc(p.n)}"><button id="del">Delete</button></div>` : ''}<div class="row"><button id="undo">Undo</button><button id="clear"${S.pts.length ? '' : ' disabled'}>Clear all</button></div>`; }
   }
-  if (u.tab === 'compare') { h = seg('cmp', [['side', 'Side'], ['slider', 'Slider'], ['overlay', 'Overlay'], ['lines', 'Outlines']]);
-    h += { side: '<p>Your artwork is straightened and scaled to match the photo.</p>', slider: '<p>Drag to wipe between the two. The handle follows you up and down, so you can park it off the details.</p>', overlay: slide('mix', 'Artwork', 0, 1, .05), lines: `<div class="row"><p><b style="color:${LO}">Blue</b> is the photo, <b style="color:${HI}">orange</b> is your artwork.</p></div>${slide('soft', 'Simplify', 0, 20, 1)}` }[u.cmp]; }
-  if (u.tab === 'dev') h = `${seg('dev', [['values', 'Values'], ['shape', 'Proportions'], ['colour', 'Color']])}<div id="note" style="display:grid;gap:10px"></div>${slide('tol', 'Tolerance', 0, 3, .25, u.dev === 'shape' ? '%' : '')}${u.dev === 'shape' ? '' : `${slide('soft', 'Simplify', 0, 20, 1)}<label class="c"><input type="checkbox" id="bal"${u.bal ? ' checked' : ''}>Even out overall lighting</label><p>This corrects for a dim or tinted photo of your artwork. It also hides a drawing that is too light or dark all over.</p>`}`;
-  h += '<p class="touch">Pinch to zoom, and move with two fingers.</p><p class="mouse">Scroll to zoom. Right-drag, or hold Space and drag, to move.</p>';
-  if (S.sample) h += '<p>Showing a sample still life. Choose your own photo and artwork at the top. Pictures stay on this device.</p>';
+  if (u.tab === 'compare') h = seg('cmp', [['side', 'Side'], ['slider', 'Slider'], ['overlay', 'Overlay'], ['lines', 'Outlines']]) + { side: '', slider: '<p>Drag on the picture to wipe between the two.</p>', overlay: slide('mix', 'Artwork', 0, 1, .05), lines: `<p><b style="color:${LO}">Blue</b> is the photo, <b style="color:${HI}">orange</b> is your artwork.</p>${slide('soft', 'Simplify', 0, 20, 1)}` }[u.cmp];
+  if (u.tab === 'dev') h = `${seg('dev', [['values', 'Values'], ['shape', 'Proportions'], ['colour', 'Color']])}<div id="note" style="display:grid;gap:10px"></div>${slide('tol', 'Tolerance', 0, 3, .25, u.dev === 'shape' ? '%' : '')}${u.dev === 'shape' ? '' : more(`${slide('soft', 'Simplify', 0, 20, 1)}<label class="c"><input type="checkbox" id="bal"${u.bal ? ' checked' : ''}>Even out overall lighting</label>`)}`;
   $('panel').innerHTML = h; note();
   if ($('undo')) $('undo').disabled = !undo.length;
 }
-const note = () => { const n = $('note'); if (n) n.innerHTML = S.ui.tab === 'values' ? valueNote() : devNote(); };
+const note = () => { const n = $('note'); if (n) n.innerHTML = S.ui.tab === 'values' ? valueNote() : S.ui.tab === 'color' ? colorNote() : devNote(); };
 let queued = false;
 function paint() { if (queued) return; queued = true; requestAnimationFrame(() => { queued = false; draw(); note(); }); }
 function refresh() { panel(); draw(); }
@@ -269,8 +305,13 @@ const slowly = fn => { $('busy').hidden = false; requestAnimationFrame(() => set
 const snap = () => JSON.stringify({ corners: S.corners, pts: S.pts });
 const keep = s => { undo.push(s); if (undo.length > 60) undo.shift(); };
 const doUndo = () => { if (undo.length) { Object.assign(S, JSON.parse(undo.pop())); S.sel = Math.min(S.sel, S.pts.length - 1); save(); refresh(); } };
+const POPS = [['pics', 'menu'], ['helpb', 'help']];
+const pop = id => POPS.forEach(([b, p]) => { const open = b === id && $(p).hidden; $(p).hidden = !open; $(b).setAttribute('aria-expanded', open); });
+document.addEventListener('pointerdown', e => { if (!e.target.closest('.pop,#pics,#helpb')) pop(); });
+document.addEventListener('toggle', e => { if (e.target.matches('#panel details')) { S.ui.more = e.target.open; save(); } }, true);
 document.addEventListener('click', e => {
   const b = e.target.closest('button'); if (!b) return;
+  if (b.id === 'pics' || b.id === 'helpb') pop(b.id);
   if (b.dataset.k) { if (b.dataset.k === 'tab' || b.dataset.k === 'src' || b.dataset.k === 'dev') probe = b.dataset.k === 'dev' ? probe : null; S.ui[b.dataset.k] = b.dataset.v; if (b.dataset.k === 'tab') $('panel').scrollTop = 0; save(); const k = b.dataset.k, v = b.dataset.v; slowly(() => { refresh(); document.querySelector(`[data-k="${k}"][data-v="${v}"]`)?.focus({ preventScroll: true }); }); return; }
   if (b.id === 'undo') doUndo();
   if (b.id === 'del') { keep(snap()); S.pts.splice(S.sel, 1); S.sel = S.pts.length - 1; save(); refresh(); }
@@ -285,6 +326,7 @@ $('panel').addEventListener('input', e => {
   if (t.dataset.r) { S.ui[t.dataset.r] = +t.value; t.nextElementSibling.textContent = t.value + (t.dataset.r === 'tol' && S.ui.dev === 'shape' ? '%' : ''); paint(); save(); }
   if (t.id === 'name' && S.pts[S.sel]) { S.pts[S.sel].n = t.value; save(); }
   if (t.id === 'bal') { S.ui.bal = t.checked; paint(); save(); }
+  if (t.id === 'white') { S.ui.white = t.checked; paint(); save(); }
   if (t.id === 'paper') { S.ui.paper = t.value; paint(); save(); }
 });
 const cl01 = v => Math.min(1, Math.max(0, v));
@@ -326,7 +368,7 @@ cv.addEventListener('pointerdown', e => {
       else { i = addMark(pane, m); if (i >= 0) { drag = { kind: 'mark', i, side: pane.id, dx: 0, dy: 0 }; S.sel = i; } }
     }
   } else if (u.tab === 'compare' && u.cmp === 'slider') drag = { kind: 'split' };
-  else if (u.tab === 'values' || (u.tab === 'dev' && u.dev !== 'shape')) drag = { kind: 'probe' };
+  else if (u.tab === 'values' || u.tab === 'color' || (u.tab === 'dev' && u.dev !== 'shape')) drag = { kind: 'probe' };
   else drag = pan;
   if (drag) { drag.id = e.pointerId; drag.start = start; if (drag.kind === 'split' || drag.kind === 'probe') move(e); cursor(m); paint(); }
 });
@@ -334,7 +376,7 @@ function cursor(m) {
   const u = S.ui; let c = 'default';
   if ((drag && drag.kind === 'pan' && !drag.tap)) c = 'grabbing'; else if (space) c = 'grab';
   else if (u.tab === 'compare') c = u.cmp === 'slider' ? 'move' : 'grab';
-  else if (u.tab === 'values' || (u.tab === 'dev' && u.dev !== 'shape')) c = 'crosshair';
+  else if (u.tab === 'values' || u.tab === 'color' || (u.tab === 'dev' && u.dev !== 'shape')) c = 'crosshair';
   else if (u.tab === 'dev') c = 'grab';
   else if (panes.length) { const pane = u.al === 'corners' ? panes[0] : panes.find(p => hits(p, m)); if (pane) c = grab(u.al === 'corners' ? artPx().map(q => at(pane, q)) : S.pts.map(p => at(pane, pane.id === 'ref' ? r2w(p.r) : a2f(p.a))), m, pane) >= 0 ? 'move' : u.al === 'corners' ? 'grab' : 'crosshair'; }
   cv.style.cursor = c;
@@ -378,26 +420,27 @@ cv.addEventListener('gesturechange', e => { e.preventDefault(); if (ptr.size || 
 addEventListener('keyup', e => { if (e.key === ' ') { space = false; cv.style.cursor = ''; } });
 addEventListener('blur', () => { space = false; });
 addEventListener('keydown', e => {
+  if (e.key === 'Escape') { const o = POPS.find(([, p]) => !$(p).hidden); if (o) { pop(); $(o[0]).focus(); } }
   if (e.target.matches('input[type=text],select') || $('dlg').open || e.altKey) return;
   if (e.metaKey || e.ctrlKey) { if (e.key.toLowerCase() === 'z' && !e.shiftKey && S.ui.tab === 'align' && !drag) { e.preventDefault(); doUndo(); } return; }
   if (e.key === ' ' && cv.matches(':hover')) { e.preventDefault(); if (!space) { space = true; cv.style.cursor = 'grab'; } }
   else if (e.key === '+' || e.key === '=') zoomAll(1.25); else if (e.key === '-') zoomAll(.8); else if (e.key === '0') zoomAll(0);
-  else if ('1234'.includes(e.key)) document.querySelectorAll('#tabs button')[e.key - 1].click();
+  else if ('12345'.includes(e.key)) document.querySelectorAll('#tabs button')[e.key - 1].click();
 });
 cv.addEventListener('keydown', e => {
   const k = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[e.key]; if (!k) return; e.preventDefault();
   const u = S.ui, n = e.shiftKey ? 10 : 1;
   if (u.tab === 'compare' && u.cmp === 'slider') { u.split = cl01(u.split + k[0] * .01 * n); u.knob = cl01(u.knob + k[1] * .02 * n); }
   else if (u.tab === 'align' && u.al === 'marks' && S.pts[S.sel]) { keep(snap()); const q = a2f(S.pts[S.sel].a); setPoint(S.sel, 'art', [q[0] + k[0] * n, q[1] + k[1] * n]); }
-  else if (u.tab === 'values' || u.tab === 'dev') { probe = probe || [.5, .5]; probe = [cl01(probe[0] + k[0] * .01 * n), cl01(probe[1] + k[1] * .01 * n)]; }
+  else if (u.tab === 'values' || u.tab === 'color' || u.tab === 'dev') { probe = probe || [.5, .5]; probe = [cl01(probe[0] + k[0] * .01 * n), cl01(probe[1] + k[1] * .01 * n)]; }
   paint(); save();
 });
 async function load(file, k) {
-  $('busy').hidden = false;
+  $('busy').hidden = false; pop();
   try {
     const c = await readFile(file), blank = () => { const t = mk(600, 450), x = ctxOf(t); x.fillStyle = '#b5b5b5'; x.fillRect(0, 0, 600, 450); x.fillStyle = '#222'; x.font = '600 28px -apple-system,sans-serif'; x.textAlign = 'center'; x.fillText(k === 'ref' ? 'Choose your artwork' : 'Choose a reference photo', 300, 232); return t; };
-    if (S.sample) { S.ref = S.art = blank(); refId++; artId++; S.sample = false; }
-    S[k] = c; k === 'ref' ? refId++ : artId++; S.pts = []; S.sel = -1; undo = []; probe = null; cache = {}; views = {};
+    if (S.sample) { S.ref = S.art = blank(); refId++; artId++; S.sample = false; S.names = { ref: 'Not chosen yet', art: 'Not chosen yet' }; }
+    S[k] = c; S.names[k] = file.name || ''; k === 'ref' ? refId++ : artId++; S.pts = []; S.sel = -1; undo = []; probe = null; cache = {}; views = {};
     if (k === 'art' || !S.corners || S.art.width === 600) S.corners = [[0, 0], [1, 0], [1, 1], [0, 1]];
     if (k === 'art') { S.ui.paper = 'auto'; S.ui.tab = 'align'; S.ui.al = 'corners'; } else { S.ui.tab = 'values'; S.ui.src = 'ref'; }
     refresh(); saveImages();
@@ -415,13 +458,13 @@ addEventListener('drop', e => { if (!hasFile(e)) return; e.preventDefault(); cle
 const store = fn => new Promise((ok, no) => { const r = indexedDB.open('art-check', 1); r.onupgradeneeded = () => r.result.createObjectStore('kv'); r.onerror = () => no(r.error);
   r.onsuccess = () => { const t = r.result.transaction('kv', 'readwrite'), q = fn(t.objectStore('kv')); t.oncomplete = () => { ok(q && q.result); r.result.close(); }; t.onerror = t.onabort = () => no(t.error); }; });
 let timer = 0;
-const save = () => { clearTimeout(timer); timer = setTimeout(() => { const v = { ui: S.ui, sample: S.sample, corners: S.corners, pts: S.pts }; try { store(s => s.put(v, 'state')).catch(() => {}); } catch {} }, 250); };
+const save = () => { clearTimeout(timer); timer = setTimeout(() => { const v = { ui: S.ui, names: S.names, sample: S.sample, corners: S.corners, pts: S.pts }; try { store(s => s.put(v, 'state')).catch(() => {}); } catch {} }, 250); };
 const blobOf = c => new Promise(r => c.toBlob(r, 'image/jpeg', .93));
 async function saveImages() { try { const r = await blobOf(S.ref), a = await blobOf(S.art), rb = await r.arrayBuffer(), ab = await a.arrayBuffer(); await store(s => { s.put(rb, 'ref'); return s.put(ab, 'art'); }); save(); } catch {} }
 async function start() {
   try { const v = await store(s => s.get('state'));
     if (v) { for (const k in S.ui) if (v.ui && k in v.ui) S.ui[k] = v.ui[k];
-      if (!v.sample) { const [r, a] = [await store(s => s.get('ref')), await store(s => s.get('art'))]; if (r && a) { S.ref = await readFile(new Blob([r])); S.art = await readFile(new Blob([a])); S.corners = v.corners; S.pts = v.pts; } } }
+      if (!v.sample) { const [r, a] = [await store(s => s.get('ref')), await store(s => s.get('art'))]; if (r && a) { S.ref = await readFile(new Blob([r])); S.art = await readFile(new Blob([a])); S.corners = v.corners; S.pts = v.pts; S.names = v.names || {}; } } }
   } catch {}
   if (!S.ref) { const s = Sample.make(); S.ref = fromData(s.ref); S.art = fromData(s.art); S.corners = s.corners; S.pts = s.pts; S.sample = true; S.ui.paper = 'ref'; }
   refId++; artId++; $('dl').hidden = window.top !== window; refresh();

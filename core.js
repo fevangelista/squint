@@ -98,8 +98,16 @@ const Core = (() => {
   const f = t => t > .008856 ? Math.cbrt(t) : 7.787 * t + 16 / 116;
   function lab(r, g, b) {
     r = lin[r]; g = lin[g]; b = lin[b];
-    const x = f((.4124 * r + .3576 * g + .1805 * b) / .95047), y = f(.2126 * r + .7152 * g + .0722 * b), z = f((.0193 * r + .1192 * g + .9505 * b) / 1.08883);
-    return [116 * y - 16, 500 * (x - y), 200 * (y - z)];
+    return xyzLab((.4124 * r + .3576 * g + .1805 * b) / .95047, .2126 * r + .7152 * g + .0722 * b, (.0193 * r + .1192 * g + .9505 * b) / 1.08883);
+  }
+  // X, Y and Z as shares of white.
+  function xyzLab(X, Y, Z) { const x = f(X), y = f(Y), z = f(Z); return [116 * y - 16, 500 * (x - y), 200 * (y - z)]; }
+  // Nearest sRGB color, 0–255 each.
+  function rgb([L, a, b]) {
+    const y = (L + 16) / 116, inv = t => t > .206893 ? t ** 3 : (t - 16 / 116) / 7.787;
+    const X = inv(y + a / 500) * .95047, Y = inv(y), Z = inv(y - b / 200) * 1.08883;
+    return [3.2406 * X - 1.5372 * Y - .4986 * Z, -.9689 * X + 1.8758 * Y + .0415 * Z, .0557 * X - .204 * Y + 1.057 * Z]
+      .map(v => Math.round(255 * Math.min(1, Math.max(0, v <= .0031308 ? 12.92 * v : 1.055 * v ** (1 / 2.4) - .055))));
   }
   // sRGB gray level for a lightness 0–100.
   function gray(L) {
@@ -168,6 +176,6 @@ const Core = (() => {
     }
     return o;
   }
-  return { homography, project, warp, dist, quadRatio, convex, similarity, applySim, robustFit, lab, gray, toLab, blur, step, stepL, balance, sobel };
+  return { homography, project, warp, dist, quadRatio, convex, similarity, applySim, robustFit, lab, xyzLab, rgb, gray, toLab, blur, step, stepL, balance, sobel };
 })();
 if (typeof module !== 'undefined') module.exports = Core;
