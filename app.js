@@ -3,7 +3,7 @@ const $ = id => document.getElementById(id), cv = $('cv'), g = cv.getContext('2d
 const MAX = 2400, WORK = 800, FINE = 2000, ZMAX = 12, HI = '#e2551a', LO = '#1f6fd6';
 const esc = s => String(s).replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
 const S = { ref: null, art: null, sample: false, corners: null, pts: [], sel: -1,
-  ui: { tab: 'values', src: 'ref', look: 'steps', n: 5, squint: 4, al: 'marks', paper: 'auto', cmp: 'slider', split: .5, knob: .85, mix: .5, dev: 'values', bal: false, tol: .5, soft: 6 } };
+  ui: { tab: 'values', src: 'ref', look: 'steps', n: 5, squint: 1, al: 'marks', paper: 'auto', cmp: 'slider', split: .5, knob: .85, mix: .5, dev: 'values', bal: false, tol: .5, soft: 6 } };
 let probe = null, undo = [], drag = null, panes = [], cache = {};
 
 // ---------- images ----------
