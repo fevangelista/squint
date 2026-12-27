@@ -30,3 +30,21 @@ test('main colors finds flat areas, a small accent, and skips masked pixels', ()
   const c = Mix.mainColors(I, 6);
   A.equal(c.length, 3); A.ok(Math.abs(c[0].share - 500 / 900) < .01); A.ok(Math.abs(c[2].lab[1] - 60) < 1);
 });
+
+// A picture from a function giving Lab at each pixel, or null outside it.
+const pic = (w, h, fn) => { const I = { L: new Float32Array(w * h), A: new Float32Array(w * h), B: new Float32Array(w * h), M: new Float32Array(w * h), w, h };
+  for (let i = 0; i < w * h; i++) { const c = fn(i % w, i / w | 0); if (c) { [I.L[i], I.A[i], I.B[i]] = c; I.M[i] = 1; } } return I; };
+test('patches split by value first, then by color, lightest first', () => {
+  const I = pic(80, 60, (x, y) => x < 4 ? null : y < 30 ? (x < 50 ? [85, 0, 40] : [88, 0, -30]) : [20 + x / 20, 1, 1]), P = Mix.patches(I, 4, 3);
+  A.deepEqual(P.list.map(p => p.step), [3, 3, 0]);
+  A.ok(P.list[0].lab[2] > 35 && P.list[1].lab[2] < -25, 'larger patch first within a step');
+  A.ok(Math.abs(P.list.reduce((s, p) => s + p.share, 0) - 1) < 1e-9); A.equal(P.id[0], Mix.NONE);
+  P.list.forEach((p, k) => { A.equal(P.id[p.at[1] * 80 + p.at[0]], k); A.equal(Core.step(p.lab[0], 4), p.step); });
+  A.equal(Mix.patches(I, 4, 1).list.length, 2, 'one color per step');
+});
+test('near-identical colors share a patch', () => A.equal(Mix.patches(pic(40, 40, x => [50, x < 20 ? 0 : 4, 0]), 3, 4).list.length, 1));
+test('specks and slivers are absorbed, larger patches stay', () => {
+  const I = pic(100, 100, (x, y) => x === 50 || (x > 10 && x < 14 && y > 10 && y < 14) ? [90, 0, 0] : x > 70 && y > 70 ? [10, 0, 0] : [50, 0, 0]);
+  A.equal(Mix.patches(I, 3, 2).list.length, 3);
+  const P = Mix.patches(I, 3, 2, 3, 100); A.deepEqual(P.list.map(p => p.step), [1, 0]); A.ok(Math.abs(P.list[1].share - .0841) < .01);
+});

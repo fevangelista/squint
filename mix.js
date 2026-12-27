@@ -93,6 +93,77 @@ const Mix = (() => {
     }
     return mid.map((lab, i) => ({ lab, share: sets[i].length / px.length })).filter(c => c.share).sort((a, b) => b.share - a.share);
   }
+  // Flat patches: the picture split into n value steps, then each step into at most `per` colors that differ in hue
+  // or strength. Takes an already softened picture. `r` rounds off slivers and `min` is the smallest patch kept, in pixels.
+  // Returns a patch number for each pixel (NONE outside the picture) and the patches, lightest step first.
+  const NONE = 255;
+  function patches({ L, A, B, M, w, h }, n, per, r = 0, min = 0) {
+    const N = L.length, all = [], groups = Array.from({ length: n }, () => []);
+    let id = new Uint8Array(N).fill(NONE), total = 0;
+    for (let i = 0; i < N; i++) if (M[i]) { groups[Core.step(L[i], n)].push(i); total++; }
+    for (let k = n - 1; k >= 0; k--) {
+      const px = groups[k]; if (!px.length) continue;
+      const few = px.length > 12000 ? Math.floor(px.length / 6000) : 1, m = Math.ceil(px.length / few), zero = new Float32Array(m); // value is settled, so only a and b count
+      const pick = c => { const o = new Float32Array(m); for (let i = 0; i < m; i++) o[i] = c[px[i * few]]; return o; };
+      const mid = mainColors({ L: zero, A: pick(A), B: pick(B), M: new Uint8Array(m).fill(1) }, per).map(c => ({ a: c.lab[1], b: c.lab[2], s: c.share }));
+      for (;;) { // colors too alike to be worth two mixes become one
+        let best = 6, at = null;
+        for (let i = 0; i < mid.length; i++) for (let j = i + 1; j < mid.length; j++) { const d = Math.hypot(mid[i].a - mid[j].a, mid[i].b - mid[j].b); if (d < best) { best = d; at = [i, j]; } }
+        if (!at) break;
+        const [p, q] = at.map(i => mid[i]), s = p.s + q.s; mid.splice(at[1], 1); mid[at[0]] = { a: (p.a * p.s + q.a * q.s) / s, b: (p.b * p.s + q.b * q.s) / s, s };
+      }
+      const first = all.length, c = mid.length, ma = Float64Array.from(mid, q => q.a), mb = Float64Array.from(mid, q => q.b), sum = new Float64Array(c * 4);
+      for (let p = 0; p < px.length; p++) {
+        const i = px[p], a = A[i], b = B[i]; let j = 0, d = Infinity;
+        for (let q = 0; q < c; q++) { const e = (a - ma[q]) ** 2 + (b - mb[q]) ** 2; if (e < d) { d = e; j = q; } }
+        id[i] = first + j; j *= 4; sum[j]++; sum[j + 1] += L[i]; sum[j + 2] += a; sum[j + 3] += b;
+      }
+      // The average of pixels in one step is in that step too, so a patch never changes value.
+      for (let j = 0; j < c * 4; j += 4) all.push({ step: k, lab: [1, 2, 3].map(q => sum[j + q] / Math.max(1, sum[j])) });
+    }
+    if (r >= 1 && all.length > 1) { // each pixel takes the patch most common around it
+      const top = new Uint16Array(N), out = new Uint8Array(N).fill(NONE), R = Math.round(r), col = new Uint16Array(w);
+      for (let k = 0; k < all.length; k++) {
+        col.fill(0); // how many of this patch's pixels are in each column of the window
+        for (let y = 0; y < Math.min(R, h); y++) for (let x = 0, i = y * w; x < w; x++, i++) if (id[i] === k) col[x]++;
+        for (let y = 0; y < h; y++) {
+          if (y + R < h) for (let x = 0, i = (y + R) * w; x < w; x++, i++) if (id[i] === k) col[x]++;
+          if (y > R) for (let x = 0, i = (y - R - 1) * w; x < w; x++, i++) if (id[i] === k) col[x]--;
+          let sum = 0; for (let x = 0; x < Math.min(R, w); x++) sum += col[x];
+          for (let x = 0, i = y * w; x < w; x++, i++) {
+            if (x + R < w) sum += col[x + R]; if (x > R) sum -= col[x - R - 1];
+            if (sum > top[i] && M[i]) { top[i] = sum; out[i] = k; }
+          }
+        }
+      }
+      id = out;
+    }
+    const queue = new Int32Array(N);
+    let seen = new Uint8Array(N);
+    const area = start => { // fills queue with the connected area around a pixel; returns its size and its neighbours' share of the border
+      const k = id[start], edge = new Map(); let head = 0, tail = 1; queue[0] = start; seen[start] = 1;
+      const visit = j => { if (id[j] === k) { if (!seen[j]) { seen[j] = 1; queue[tail++] = j; } } else if (id[j] !== NONE) edge.set(id[j], (edge.get(id[j]) || 0) + 1); };
+      while (head < tail) { const i = queue[head++], x = i % w; if (x) visit(i - 1); if (x < w - 1) visit(i + 1); if (i >= w) visit(i - w); if (i < N - w) visit(i + w); }
+      return { size: tail, edge };
+    };
+    for (let pass = 0, moved = min > 1; moved && pass < 6; pass++) { // small areas join the neighbour they touch most
+      moved = false; seen.fill(0);
+      for (let i = 0; i < N; i++) if (id[i] !== NONE && !seen[i]) {
+        const { size, edge } = area(i); if (size >= min || !edge.size) continue;
+        const to = [...edge].sort((p, q) => q[1] - p[1])[0][0];
+        for (let j = 0; j < size; j++) id[queue[j]] = to; moved = true;
+      }
+    }
+    // Share of the picture, and a point well inside each patch: the middle of its longest row.
+    const info = all.map(() => ({ count: 0, run: 0, at: null }));
+    for (let y = 0, i = 0; y < h; y++) for (let x = 0, run = 0; x < w; x++, i++) {
+      const k = id[i]; run = x && id[i - 1] === k ? run + 1 : 1; if (k === NONE) continue;
+      const q = info[k]; q.count++; if (run > q.run) { q.run = run; q.at = [x - (run >> 1), y]; }
+    }
+    const order = all.map((_, k) => k).filter(k => info[k].count).sort((p, q) => all[q].step - all[p].step || info[q].count - info[p].count), to = new Uint8Array(256).fill(NONE);
+    order.forEach((k, i) => { to[k] = i; });
+    return { id: id.map(k => to[k]), w, h, list: order.map(k => ({ ...all[k], share: info[k].count / total, at: info[k].at })) };
+  }
   // Average color around a point, or null outside the picture.
   function average({ L, A, B, M, w, h }, x, y, r) {
     let n = 0, l = 0, a = 0, b = 0;
@@ -102,6 +173,6 @@ const Mix = (() => {
     }
     return n ? [l / n, a / n, b / n] : null;
   }
-  return { PAINTS, mixLab, recipe, mainColors, average };
+  return { PAINTS, mixLab, recipe, mainColors, patches, NONE, average };
 })();
 if (typeof module !== 'undefined') module.exports = Mix;

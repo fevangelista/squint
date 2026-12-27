@@ -3,7 +3,7 @@ const $ = id => document.getElementById(id), cv = $('cv'), g = cv.getContext('2d
 const MAX = 2400, WORK = 800, FINE = 2000, ZMAX = 12, HI = '#e2551a', LO = '#1f6fd6';
 const esc = s => String(s).replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
 const S = { ref: null, art: null, names: {}, sample: false, corners: null, pts: [], sel: -1,
-  ui: { tab: 'values', src: 'ref', look: 'steps', n: 5, squint: 1, al: 'marks', paper: 'auto', cmp: 'slider', split: .5, knob: .85, mix: .5, dev: 'values', bal: false, tol: .5, soft: 6, cols: 6, white: true, more: false } };
+  ui: { tab: 'values', src: 'ref', look: 'steps', n: 5, squint: 1, al: 'marks', paper: 'auto', cmp: 'slider', split: .5, knob: .85, mix: .5, dev: 'values', bal: false, tol: .5, soft: 6, cols: 6, col: 'photo', per: 3, tidy: 4, white: true, more: false } };
 let probe = null, undo = [], drag = null, panes = [], cache = {};
 
 // ---------- images ----------
@@ -119,6 +119,29 @@ const colorLab = () => S.ui.src === 'ref' ? labRef() : labFlat(), colorKey = () 
 const mains = () => memo('mains', [colorKey(), S.ui.cols].join('|'), () => Mix.mainColors(colorLab(), S.ui.cols));
 const mixes = () => memo('mixes', [colorKey(), S.ui.cols, S.ui.white].join('|'), () => mains().map(c => ({ ...c, mix: Mix.recipe(c.lab, S.ui.white) })));
 
+// Flat patches by value step. Steps and squint are shared with Values, so a step means the same in both.
+const patchKey = () => [colorKey(), S.ui.squint, S.ui.n, S.ui.per, S.ui.tidy].join('|');
+const patches = () => memo('patches', patchKey(), () => {
+  const u = S.ui, C = colorLab(), { w, h } = C, r = u.squint * w / 500, sk = [colorKey(), u.squint].join('|');
+  const L = soft('vb', C, sk), [A, B] = memo('ab', sk, () => [C.A, C.B].map(c => Core.blur(c, C.M, w, h, r)));
+  const P = Mix.patches({ L, A, B, M: C.M, w, h }, u.n, u.per, u.tidy * w / 800, u.tidy ** 2 * w * h * 1e-4), d = new Uint8ClampedArray(w * h * 4), tone = P.list.map(p => Core.rgb(p.lab));
+  for (let i = 0, o = 0; i < P.id.length; i++, o += 4) if (P.id[i] !== Mix.NONE) { const c = tone[P.id[i]]; d[o] = c[0]; d[o + 1] = c[1]; d[o + 2] = c[2]; d[o + 3] = 255; }
+  return { ...P, img: fromData({ data: d, width: w, height: h }) };
+});
+const patchMixes = () => memo('patchMixes', patchKey() + S.ui.white, () => patches().list.map(p => Mix.recipe(p.lab, S.ui.white)));
+function patchAt() { // the selected patch, or -1
+  if (!probe) return -1; const P = patches(), k = P.id[Math.min(P.h - 1, probe[1] * P.h | 0) * P.w + Math.min(P.w - 1, probe[0] * P.w | 0)]; return k === Mix.NONE ? -1 : k;
+}
+const patchEdge = k => memo('patchEdge', patchKey() + '|' + k, () => { // white line just inside the patch, black just outside
+  const { id, w, h } = patches(), d = new Uint8ClampedArray(w * h * 4);
+  for (let y = 0, i = 0; y < h; y++) for (let x = 0; x < w; x++, i++) {
+    const own = id[i] === k; let edge = false;
+    for (let s = 1; s < 3 && !edge; s++) edge = (x >= s && (id[i - s] === k) !== own) || (x < w - s && (id[i + s] === k) !== own) || (y >= s && (id[i - s * w] === k) !== own) || (y < h - s && (id[i + s * w] === k) !== own);
+    if (edge) { const o = i * 4; d[o] = d[o + 1] = d[o + 2] = own ? 255 : 0; d[o + 3] = 255; }
+  }
+  return fromData({ data: d, width: w, height: h });
+});
+
 // ---------- drawing the stage ----------
 let W = 0, H = 0;
 // Each pane shows its picture through a cell of the stage. Views hold zoom z and the picture point (0–1) at the cell's centre.
@@ -182,6 +205,10 @@ function draw() {
   if (u.tab === 'values') {
     const v = valueView(); panes = place([{ img: v.img, id: u.src, v: u.src === 'ref' ? 'main' : 'flat', fine: u.look === 'photo' ? (u.src === 'ref' ? () => S.ref : flatFine) : null }]); put(panes[0]);
     if (probe) { const q = at(panes[0], [probe[0] * v.L.w, probe[1] * v.L.h]); ring(q); }
+  } else if (u.tab === 'color' && u.col === 'patches') {
+    const P = patches(), k = patchAt(); panes = place([{ img: P.img, id: u.src, v: u.src === 'ref' ? 'main' : 'flat' }]); const p = panes[0]; put(p);
+    if (k >= 0) put({ ...p, img: patchEdge(k) });
+    if (probe) ring(at(p, [probe[0] * P.w, probe[1] * P.h]));
   } else if (u.tab === 'color') {
     const isRef = u.src === 'ref'; panes = place([{ img: isRef ? refW() : flat(), id: u.src, v: isRef ? 'main' : 'flat', fine: isRef ? () => S.ref : flatFine }]); const p = panes[0]; put(p);
     if (probe) { const q = [probe[0] * p.img.width, probe[1] * p.img.height]; ring(at(p, q)); if (drag && drag.kind === 'probe') loupe(p, q, '#fff'); }
@@ -231,18 +258,29 @@ function valueNote() {
   return `<div id="steps" aria-label="Share of the picture in each value step, dark to light">${bars}</div><p>${t}</p>`;
 }
 const css = lab => `rgb(${Core.rgb(lab)})`;
-function recipeRow(lab, mix, share) {
+function recipeRow(lab, mix, share, btn) { // btn: attributes that make the row a button
   const all = mix.items.reduce((s, p) => s + p.parts, 0), one = mix.items.length === 1;
   const few = p => p.parts / all < .04, tint = !one && mix.items.slice(1).every(few), [, x, y] = mix.items;
   const text = tint ? `White with a touch of ${x.short}${y ? y.parts < x.parts ? ` and less ${y.short}` : ` and ${y.short}` : ''}` : one ? `${mix.items[0].name}, unmixed` : mix.items.map(p => few(p) ? `a touch of ${p.short}` : `${p.parts} ${p.short}`).join(' + ');
   const miss = () => { const t = Math.hypot(lab[1], lab[2]) - Math.hypot(mix.lab[1], mix.lab[2]), l = lab[0] - mix.lab[0]; return Math.abs(l) > Math.abs(t) / 2 ? (l > 0 ? 'lighter' : 'darker') : t > 0 ? 'more vivid' : 'duller'; };
-  return `<div class="mix${share ? ' rest' : ''}"><span class="pair" aria-hidden="true"><i style="background:${css(lab)}"></i><i style="background:${css(mix.lab)}"></i></span><div><b>${text}</b>${mix.off > 6 ? `<span>Nearest mix; the picture is ${miss()}</span>` : ''}</div>${share ? `<em>${share}</em>` : ''}</div>`;
+  const el = btn ? 'button' : 'div';
+  return `<${el} class="mix${share ? ' rest' : ''}" ${btn || ''}><span class="pair" aria-hidden="true"><i style="background:${css(lab)}"></i><i style="background:${css(mix.lab)}"></i></span><div><b>${text}</b>${mix.off > 6 ? `<span>Nearest mix; the picture is ${miss()}</span>` : ''}</div>${share ? `<em>${share}</em>` : ''}</${el}>`;
 }
 function colorNote() {
   let head = 'Selected spot', spot = '<p>Drag on the picture to get a mix.</p>';
   if (probe) { const L = colorLab(), c = Mix.average(L, Math.min(L.w - 1, probe[0] * L.w | 0), Math.min(L.h - 1, probe[1] * L.h | 0), 3);
     spot = c ? recipeRow(c, Mix.recipe(c, S.ui.white)) : '<p>That spot is outside the picture.</p>'; if (c) head += `, value ${(c[0] / 10).toFixed(1)}`; }
   return `<div class="card"><p>${head}</p>${spot}</div><h2>Main colors</h2>${mixes().map(c => recipeRow(c.lab, c.mix, `${Math.max(1, Math.round(c.share * 100))}%`)).join('')}`;
+}
+const pct = s => `${Math.max(1, Math.round(s * 100))}%`;
+function patchNote() {
+  const P = patches(), k = patchAt();
+  if (k < 0) return `<div class="card"><p>${probe ? 'That spot is outside the picture.' : 'Tap a patch to get its mix and see where it goes.'}</p></div>`;
+  const p = P.list[k]; return `<div class="card"><p>Selected patch, step ${p.step + 1} of ${S.ui.n}, value ${(p.lab[0] / 10).toFixed(1)}</p>${recipeRow(p.lab, patchMixes()[k])}</div>`;
+}
+function patchList() {
+  const P = patches(), M = patchMixes(), sel = patchAt(), steps = [...new Set(P.list.map(p => p.step))];
+  return steps.map(s => `<h2>Step ${s + 1}${s === steps[0] ? ', lightest' : s === steps[steps.length - 1] ? ', darkest' : ''}</h2>${P.list.map((p, k) => p.step === s ? recipeRow(p.lab, M[k], pct(p.share), `data-patch="${k}" aria-pressed="${k === sel}"`) : '').join('')}`).join('');
 }
 const colourWords = q => { const w = []; if (Math.abs(q.c) > 4) w.push(q.c < 0 ? 'duller' : 'more saturated'); if (Math.abs(q.a) > 4) w.push(q.a > 0 ? 'redder' : 'greener'); if (Math.abs(q.b) > 4) w.push(q.b > 0 ? 'yellower' : 'bluer'); return w.join(', ') || 'close'; };
 function devNote() {
@@ -266,7 +304,7 @@ function devNote() {
 const more = h => `<details${S.ui.more ? ' open' : ''}><summary>Options</summary><div>${h}</div></details>`;
 const HELP = {
   values: () => 'See the picture in a few flat values, light to dark. Raise Squint to blur away detail. Drag on the picture to read the value at any spot.',
-  color: () => 'Drag on the picture to get a paint mix for any spot. In each pair of swatches, the left half is the picture and the right half is the mix. Numbers are parts by volume. Treat a mix as a starting point: paint strength varies by brand, and photos shift color.',
+  color: () => S.ui.col === 'patches' ? 'The picture as flat patches you could block in: first split into value steps, then into a few colors within each step. Tap a patch, or a mix in the list, to outline everywhere that color goes. Values and Squint are the same settings as Steps and Squint in the Values tab. Raise Tidy for larger, simpler shapes. In each pair of swatches, the left half is the patch and the right half is the mix.' : 'Drag on the picture to get a paint mix for any spot. In each pair of swatches, the left half is the picture and the right half is the mix. Numbers are parts by volume. Treat a mix as a starting point: paint strength varies by brand, and photos shift color.',
   align: () => S.ui.al === 'corners' ? 'Drag the four handles onto the corners of your drawing or canvas. Pick the real sheet shape if you know it, because a wrong shape shows up as false proportion errors.' : 'Tap a feature in the photo, then find the same feature in your artwork. Four or more landmarks work best. Drag a marker to correct it.',
   compare: () => 'Your artwork is straightened and scaled to match the photo. In Slider, drag to wipe between the two; the handle follows you up and down, so you can park it off the details.',
   dev: () => S.ui.dev === 'shape' ? 'Arrows point to where each landmark should be. Sizes are a share of the photo’s height.' : 'Colored areas are where your artwork departs from the photo by more than the tolerance. Tap the picture to compare one spot. Evening out the lighting corrects for a dim or tinted photo of your artwork, but also hides a drawing that is too light or dark all over.',
@@ -282,7 +320,11 @@ function chrome() {
 function panel() {
   const u = S.ui; let h = ''; chrome();
   if (u.tab === 'values') h = `<div id="note"></div>${seg('look', [['photo', 'Original'], ['gray', 'Gray'], ['steps', 'Steps']])}${slide('n', 'Steps', 2, 9, 1)}${slide('squint', 'Squint', 0, 20, 1)}`;
-  if (u.tab === 'color') h = `<div id="note" class="mixes"></div>${more(`${slide('cols', 'Colors', 2, 12, 1)}<label class="c"><input type="checkbox" id="white"${u.white ? ' checked' : ''}>Mix with titanium white</label>`)}`;
+  if (u.tab === 'color') {
+    const kind = seg('col', [['photo', 'Picture'], ['patches', 'Patches']]), white = `<label class="c"><input type="checkbox" id="white"${u.white ? ' checked' : ''}>Mix with titanium white</label>`;
+    h = u.col === 'patches' ? `${kind}<div id="note" class="mixes"></div>${slide('n', 'Values', 2, 9, 1)}${slide('per', 'Colors each', 1, 4, 1)}${more(`${slide('squint', 'Squint', 0, 20, 1)}${slide('tidy', 'Tidy', 0, 10, 1)}${white}`)}<div id="list" class="mixes"></div>`
+      : `${kind}<div id="note" class="mixes"></div>${more(`${slide('cols', 'Colors', 2, 12, 1)}${white}`)}`;
+  }
   if (u.tab === 'align') {
     h = seg('al', [['corners', '1. Straighten'], ['marks', '2. Landmarks']]);
     if (u.al === 'corners') h += `<p>Drag the handles onto the corners of your artwork.</p><div class="row"><label for="paper">Sheet shape</label><select id="paper" style="flex:1">${[['auto', 'Estimate from photo'], ['ref', 'Same as reference photo'], ['1:1', 'Square'], ['4:5', '4:5 (8×10, 16×20)'], ['3:4', '3:4 (9×12, 18×24)'], ['11:14', '11×14'], ['2:3', '2:3'], ['A4', 'A sizes (A3, A4)']].map(([v, t]) => `<option value="${v}"${u.paper === v ? ' selected' : ''}>${t}</option>`).join('')}</select></div><div class="row"><button id="undo">Undo</button><button id="whole">Use whole photo</button></div>`;
@@ -295,7 +337,7 @@ function panel() {
   $('panel').innerHTML = h; note();
   if ($('undo')) $('undo').disabled = !undo.length;
 }
-const note = () => { const n = $('note'); if (n) n.innerHTML = S.ui.tab === 'values' ? valueNote() : S.ui.tab === 'color' ? colorNote() : devNote(); };
+const note = () => { const n = $('note'), l = $('list'); if (n) n.innerHTML = S.ui.tab === 'values' ? valueNote() : S.ui.tab === 'color' ? l ? patchNote() : colorNote() : devNote(); if (l) l.innerHTML = patchList(); };
 let queued = false;
 function paint() { if (queued) return; queued = true; requestAnimationFrame(() => { queued = false; draw(); note(); }); }
 function refresh() { panel(); draw(); }
@@ -313,6 +355,7 @@ document.addEventListener('click', e => {
   const b = e.target.closest('button'); if (!b) return;
   if (b.id === 'pics' || b.id === 'helpb') pop(b.id);
   if (b.dataset.k) { if (b.dataset.k === 'tab' || b.dataset.k === 'src' || b.dataset.k === 'dev') probe = b.dataset.k === 'dev' ? probe : null; S.ui[b.dataset.k] = b.dataset.v; if (b.dataset.k === 'tab') $('panel').scrollTop = 0; save(); const k = b.dataset.k, v = b.dataset.v; slowly(() => { refresh(); document.querySelector(`[data-k="${k}"][data-v="${v}"]`)?.focus({ preventScroll: true }); }); return; }
+  if (b.dataset.patch) { const P = patches(), k = +b.dataset.patch, [x, y] = P.list[k].at; probe = [(x + .5) / P.w, (y + .5) / P.h]; draw(); note(); document.querySelector(`[data-patch="${k}"]`)?.focus({ preventScroll: true }); return; }
   if (b.id === 'undo') doUndo();
   if (b.id === 'del') { keep(snap()); S.pts.splice(S.sel, 1); S.sel = S.pts.length - 1; save(); refresh(); }
   if (b.id === 'clear') { keep(snap()); S.pts = []; S.sel = -1; save(); refresh(); }

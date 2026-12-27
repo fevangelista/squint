@@ -6,6 +6,7 @@ Load a photo and a picture of your artwork. Squint corrects the camera angle, li
 
 - **Values:** simplify either picture into 2–9 value steps, blur it as if squinting, and read the value at any spot.
 - **Color:** pull out the main colors, or pick any spot, and get a paint mix for each from a ten-tube palette plus white.
+- **Color patches:** flatten either picture into value steps with a few colors in each, like a block-in, with a paint mix for every patch.
 - **Compare:** view the two side by side, with a slider, as an overlay, or as outlines.
 - **Deviations:** heatmaps show where you're too light, too dark or off in color, and arrows show which landmarks drifted and by how much.
 
